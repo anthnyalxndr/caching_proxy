@@ -143,6 +143,9 @@ export default class CacheManager {
     /** Metadata about cached resources and their relationships */
     metadata: ConfigMetadata;
 
+    /** Metadata file path */
+    static metadataPath = "./metadata.json";
+
     /** Configuration for caching behavior */
     config: Config;
 
@@ -161,6 +164,11 @@ export default class CacheManager {
     /** Flag indicating if metadata needs to be written */
     private isDirty = false;
 
+    static metadataTemplate = {
+        configEntryMetadata: {},
+        subresourceMetadata: {},
+    };
+
     /**
      * Creates a new CacheManager instance
      * @param resCache - Base directory path for storing cached responses
@@ -169,55 +177,65 @@ export default class CacheManager {
         this.resCache = resCache;
         this.cachedUrls = new Set();
         this.config = {};
-        this.metadata = {
-            configEntryMetadata: {},
-            subresourceMetadata: {},
-        };
+        this.metadata = CacheManager.metadataTemplate;
     }
 
     /**
      * Initializes metadata from metadata.json file
      * @private
      */
-    private async initializeMetadata() {
+    private initializeMetadata() {
         try {
-            const stat = await fsp.stat("./metadata.json");
-            if (stat.size === 0) throw new Error("Metadata file is empty.");
-        } catch (e) {
-            await fsp.writeFile(
-                "./metadata.json",
-                JSON.stringify({
-                    configEntryMetadata: {},
-                    subresourceMetadata: {},
-                })
-            );
-            return;
+            const path = CacheManager.metadataPath;
+            readFile(path, { encoding: "utf-8" }, (err, data) => {
+                if (err) {
+                    if (err.code !== "ENOENT")
+                        throw new Error(
+                            "Failed to initialize metadata. An error occured" +
+                            "while reading metadata.json", 
+                            { cause: err }
+                        );
+        }
         }
         const file = await fsp.readFile("./metadata.json", {
             encoding: "utf8",
         });
         const json = JSON.parse(file) as ConfigMetadataFile;
+                }
+        const file = await fsp.readFile("./metadata.json", {
+            encoding: "utf8",
+        });
+        const json = JSON.parse(file) as ConfigMetadataFile;
 
-        const { configEntryMetadata, subresourceMetadata } = this.metadata;
+                const json = JSON.parse(data) as ConfigMetadataFile;
+                const { configEntryMetadata, subresourceMetadata } =
+                    this.metadata;
 
-        for (const configKey in json.configEntryMetadata) {
-            const entry = json.configEntryMetadata[configKey];
-            const lastUpdated = entry?.lastUpdated ?? Date.now();
-            const subresourceArr = entry?.subresources ?? [];
-            configEntryMetadata[configKey] = {
-                lastUpdated,
-                subresources: new Set(subresourceArr),
-            };
-        }
+                for (const configKey in json.configEntryMetadata) {
+                    const entry = json.configEntryMetadata[configKey];
+                    const lastUpdated = entry?.lastUpdated ?? Date.now();
+                    const subresourceArr = entry?.subresources ?? [];
+                    configEntryMetadata[configKey] = {
+                        lastUpdated,
+                        subresources: new Set(subresourceArr),
+                    };
+                }
 
-        for (const subresource in json.subresourceMetadata) {
-            const entry = json.subresourceMetadata[subresource];
-            const referencingEntries = entry?.referencingEntries;
-            if (!referencingEntries || referencingEntries.length === 0)
-                continue;
-            subresourceMetadata[subresource] = {
-                referencingEntries: new Set(referencingEntries),
-            };
+                for (const subresource in json.subresourceMetadata) {
+                    const entry = json.subresourceMetadata[subresource];
+                    const referencingEntries = entry?.referencingEntries;
+                    if (
+                        !referencingEntries ||
+                        referencingEntries.length === 0
+                    )
+                        continue;
+                    subresourceMetadata[subresource] = {
+                        referencingEntries: new Set(referencingEntries),
+                    };
+                }
+            });
+        } catch (e) {
+            throw new Error("Failed to initialize metadata", { cause: e });
         }
     }
 
