@@ -192,7 +192,7 @@ export default class CacheManager {
                     if (err.code !== "ENOENT")
                         throw new Error(
                             "Failed to initialize metadata. An error occured" +
-                            "while reading metadata.json", 
+                                "while reading metadata.json",
                             { cause: err }
                         );
         }
