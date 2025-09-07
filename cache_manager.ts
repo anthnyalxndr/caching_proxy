@@ -224,10 +224,7 @@ export default class CacheManager {
                 for (const subresource in json.subresourceMetadata) {
                     const entry = json.subresourceMetadata[subresource];
                     const referencingEntries = entry?.referencingEntries;
-                    if (
-                        !referencingEntries ||
-                        referencingEntries.length === 0
-                    )
+                    if (!referencingEntries || referencingEntries.length === 0)
                         continue;
                     subresourceMetadata[subresource] = {
                         referencingEntries: new Set(referencingEntries),
