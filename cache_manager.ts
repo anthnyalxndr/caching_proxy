@@ -187,7 +187,7 @@ export default class CacheManager {
     private initializeMetadata() {
         try {
             const path = CacheManager.metadataPath;
-            readFile(path, { encoding: "utf-8" }, (err, data) => {
+            fs.readFile(path, { encoding: "utf-8" }, (err, data) => {
                 if (err) {
                     if (err.code !== "ENOENT")
                         throw new Error(
