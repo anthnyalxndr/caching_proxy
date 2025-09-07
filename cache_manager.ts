@@ -196,16 +196,6 @@ export default class CacheManager {
                             { cause: err }
                         );
         }
-        }
-        const file = await fsp.readFile("./metadata.json", {
-            encoding: "utf8",
-        });
-        const json = JSON.parse(file) as ConfigMetadataFile;
-                }
-        const file = await fsp.readFile("./metadata.json", {
-            encoding: "utf8",
-        });
-        const json = JSON.parse(file) as ConfigMetadataFile;
 
                 const json = JSON.parse(data) as ConfigMetadataFile;
                 const { configEntryMetadata, subresourceMetadata } =
@@ -241,17 +231,34 @@ export default class CacheManager {
      * @param filepath - Path to the file whose parent directories should be checked
      * @private
      */
-    private async rmEmptyParentDirectories(filepath: string) {
+    private rmEmptyParentDirectories(filepath: string, cb: () => void) {
         try {
             const dirArr = filepath.split("/").slice(0, -1);
-            let curDir = dirArr.join("/");
+            const curDir = dirArr.join("/");
+            const isRoot = curDir.split("/").at(-1) === "response-cache";
 
-            while ((await fsp.readdir(curDir)).length === 0) {
-                if (curDir.split("/").at(-1) === "response-cache") break;
-                await fsp.rmdir(curDir);
-                dirArr.pop();
-                curDir = dirArr.join("/");
+            if (isRoot) {
+                cb();
+                return;
             }
+
+            fs.readdir(curDir, (err, files) => {
+                if (err) {
+                    throw new Error("Failed to read directory", { cause: err });
+                }
+                if (files.length > 0 ) {
+                    cb();
+                    return;
+                }
+                fs.rmdir(curDir, (err) => {
+                    if (err) {
+                        throw new Error("Failed to remove directory", {
+                            cause: err,
+                        });
+                    }
+                    this.rmEmptyParentDirectories(curDir, cb);
+                });
+            });
         } catch (err) {
             throw new Error("Unable to delete empty parent directories.", {
                 cause: err,
@@ -259,16 +266,7 @@ export default class CacheManager {
         }
     }
 
-    /**
-     * Deletes all resources associated with a config entry
-     * @param key - Configuration key to delete resources for
-     * @param removeMetadataEntry - Whether to remove the metadata entry
-     * @private
-     */
-    private async deleteSiteResources(
-        key: keyof ConfigMetadata,
-        removeMetadataEntry = true
-    ) {
+    private deleteSubresources(key: keyof ConfigMetadata, subresources: string[], cb: () => void) {
         const { configEntryMetadata, subresourceMetadata } = this.metadata;
         const entry = configEntryMetadata[key];
         if (!entry) {
@@ -277,37 +275,83 @@ export default class CacheManager {
                     `Config entry ${key} not found in metadata.`
             );
         }
-
-        const subresources = entry.subresources;
-        for (const s of subresources.values()) {
-            const sMetadata = subresourceMetadata[s];
-            if (!sMetadata) continue;
-            sMetadata.referencingEntries.delete(key);
-            if (sMetadata.referencingEntries.size === 0) {
-                const { filepath } = this.getFileInfo(s);
-                await fsp.rm(filepath);
-                await this.rmEmptyParentDirectories(filepath);
-                if (s in subresourceMetadata) delete subresourceMetadata[s];
-                subresources.delete(s);
-            }
+        
+        if (subresources.length === 0) {
+            cb();
+            return;
         }
 
-        const { filepath } = this.getFileInfo(key);
-        await fsp.rm(filepath);
-        await this.rmEmptyParentDirectories(filepath);
-        if (removeMetadataEntry) delete configEntryMetadata[key];
-        this.isDirty = true;
+        const cur = subresources.shift();
+        const sMetadata = subresourceMetadata[cur!];
+        if (!sMetadata) {
+            this.deleteSubresources(key, subresources, cb);
+            return;
+        }
+        sMetadata.referencingEntries.delete(key);
+        if (sMetadata.referencingEntries.size === 0) {
+            const { filepath } = this.getFileInfo(cur!);
+            fs.rm(filepath, (err) => {
+                if (err) {
+                    throw new Error("Failed to remove file", {
+                        cause: err,
+                    });
+                }
+                this.rmEmptyParentDirectories(filepath, () => {
+                    if ((cur!) in subresourceMetadata)
+                        delete subresourceMetadata[cur!];
+                    entry.subresources.delete(cur!);
+                    this.deleteSubresources(key, subresources, cb); // recurse
+                });
+            });
+        }
+
+    }
+    /**
+     * Deletes all resources associated with a config entry
+     * @param key - Configuration key to delete resources for
+     * @param removeMetadataEntry - Whether to remove the metadata entry
+     * @private
+     */
+    private deleteSiteResources(
+        key: keyof ConfigMetadata,
+        removeMetadataEntry = true
+    ) {
+        const { configEntryMetadata } = this.metadata;
+        const entry = configEntryMetadata[key];
+        if (!entry) {
+            throw new Error(
+                `Failed to delete site resources.` +
+                    `Config entry ${key} not found in metadata.`
+            );
+        }
+        const subresources = [...entry.subresources.values()];
+        this.deleteSubresources(key, subresources, () => {
+            const { filepath } = this.getFileInfo(key);
+            // Remove the config entry's base site file
+            fs.rm(filepath, (err) => {
+                if (err) {
+                    throw new Error("Failed to remove file", {
+                        cause: err,
+                    });
+                }
+                // Remove empty parent directories of the base site file
+                this.rmEmptyParentDirectories(filepath, () => {
+                    if (removeMetadataEntry) delete configEntryMetadata[key];
+                    this.isDirty = true;
+                });
+            });
+        });
     }
 
     /**
      * Removes resources that are no longer in the config
      * @private
      */
-    private async removeDeletedResources() {
+    private removeDeletedResources() {
         const { configEntryMetadata } = this.metadata;
         for (const confKey in configEntryMetadata) {
             if (confKey in this.config) continue;
-            await this.deleteSiteResources(confKey as keyof ConfigMetadata);
+            this.deleteSiteResources(confKey as keyof ConfigMetadata);
         }
     }
 
@@ -330,7 +374,7 @@ export default class CacheManager {
             const cachedResStale = daysElapsed >= updateFrequency;
             if (metadataEntry && !cachedResStale) continue;
             if (cachedResStale) {
-                await this.deleteSiteResources(
+                this.deleteSiteResources(
                     key as keyof ConfigMetadata,
                     false
                 );
@@ -597,16 +641,16 @@ export default class CacheManager {
         const isObject: Asserter = (v) => typeof v === "object" && v !== null;
         if (val1 === val2) return true;
         if (isObject(val1) && isObject(val2)) {
-            return (Object.keys(val1).length !== Object.keys(val2).length)
+            return Object.keys(val1).length !== Object.keys(val2).length
                 ? false
                 : Object.entries(val1)
-                    .map(([k, v]) => {
-                        return this.configUnchanged(
-                            v,
-                            (val2 as Record<string, unknown>)[k]
-                        );
-                    })
-                    .every((el) => !!el);
+                      .map(([k, v]) => {
+                          return this.configUnchanged(
+                              v,
+                              (val2 as Record<string, unknown>)[k]
+                          );
+                      })
+                      .every((el) => !!el);
         }
         return false;
     }
@@ -661,7 +705,7 @@ export default class CacheManager {
                     new Error("config.json is not valid JSON.", { cause: e })
                 );
             }
-            await this.initializeMetadata();
+            this.initializeMetadata();
             await this.removeDeletedResources();
             this.scheduleMetadataWrite();
             this.browser = await chromium.launch();
@@ -689,9 +733,9 @@ export default class CacheManager {
      */
     async init() {
         try {
-            return await (
-                this.initPromise ??= this.__init() as Promise<ThisType<CacheManager>>
-            );
+            return await (this.initPromise ??= this.__init() as Promise<
+                ThisType<CacheManager>
+            >);
         } catch (e) {
             this.initPromise = null;
             throw new Error("Unable to initialize Cache Manager", { cause: e });
@@ -767,7 +811,8 @@ export default class CacheManager {
         try {
             const body = await res.body();
             const headers = res.headers();
-            const contentLength = headers["content-length"] ?? String(body.length);
+            const contentLength =
+                headers["content-length"] ?? String(body.length);
             const statusCode = res.status();
             const validStatus = this.statusHasBody(statusCode);
             const method = res.request().method();
@@ -835,13 +880,13 @@ export default class CacheManager {
             lastUpdated: Date.now(),
             subresources: new Set<string>(),
         };
-        const emptySubresourceEntry = {referencingEntries: new Set<string>()};
+        const emptySubresourceEntry = { referencingEntries: new Set<string>() };
         const { configEntryMetadata, subresourceMetadata } = this.metadata;
-        const metadataEntry = 
-            (configEntryMetadata[configKey] ??= emptyMetadataEntry);
+        const metadataEntry = (configEntryMetadata[configKey] ??=
+            emptyMetadataEntry);
         if (subresource) {
-            const subresourceEntry = 
-                (subresourceMetadata[subresource] ??= emptySubresourceEntry);
+            const subresourceEntry = (subresourceMetadata[subresource] ??=
+                emptySubresourceEntry);
             metadataEntry.subresources.add(subresource);
             subresourceEntry.referencingEntries.add(configKey);
         }
@@ -1101,7 +1146,7 @@ export default class CacheManager {
             await page.waitForLoadState("networkidle");
             await this.cleanupPage(null, page);
         } catch (e) {
-           void this.cleanupPage(e, page);
+            void this.cleanupPage(e, page);
         }
     }
 

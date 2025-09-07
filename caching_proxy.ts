@@ -2,7 +2,7 @@ import { EventEmitter } from "events"; EventEmitter.captureRejections = true;
 import http from "node:http";
 import events from "node:events";
 import CacheManager from "./cache_manager.ts";
-import MitmProxy from "../node_mitm_proxy/mitm_proxy.ts";
+import MitmProxy from "../mitm_server/mitm_server.ts";
 
 /**
  * Configuration interface for caching proxy settings
