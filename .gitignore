@@ -10,4 +10,6 @@
 !sample_config.json
 !tsconfig.json
 !db.ts
-!database/**/*
+!init.sql
+!init_db.bash
+!erd.drawio

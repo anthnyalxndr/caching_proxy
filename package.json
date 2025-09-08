@@ -23,6 +23,8 @@
   },
   "dependencies": {
     "@types/node": "^22.15.30",
+    "@types/pg": "^8.15.5",
+    "pg": "^8.16.3",
     "playwright": "^1.52.0"
   },
   "directories": {
